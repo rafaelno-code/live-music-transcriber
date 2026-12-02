@@ -1,0 +1,96 @@
+:root {
+  --desk: #d9d6cf;
+  --toolbar: #f4f2ee;
+  --ink: #1d1d1f;
+  --muted: #6e6b66;
+  --line: #c9c5bd;
+  --accent: #2f6fdf;
+  --error: #c62828;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--desk);
+  color: var(--ink);
+  font: 14px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+#toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 110px;
+  padding: 12px 16px;
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.row { display: flex; align-items: center; gap: 12px; min-height: 32px; }
+
+label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+
+input {
+  width: 64px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+}
+input.invalid { border-color: var(--error); }
+input:disabled { color: var(--muted); background: #eee; }
+
+button {
+  padding: 7px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+#start:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+#beats { margin-left: auto; display: flex; gap: 6px; }
+#beats span {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: #fff;
+  font-weight: 600;
+  color: var(--muted);
+  transition: background 60ms, color 60ms;
+}
+#beats span.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+#status { color: var(--muted); }
+#error { color: var(--error); }
+
+/* the 1 second "stay silent" bar while the room is being read */
+#silence { width: 140px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+#silence div { height: 100%; width: 0; background: var(--accent); }
+#silence.running div { animation: fill 1s linear forwards; }
+@keyframes fill { to { width: 100%; } }
+
+/* letter-sized pages at 96 px per inch; score.js zooms #paper to the window width */
+#paper { padding: 16px 0; }
+.page {
+  position: relative;
+  width: 816px;
+  height: 1056px;
+  margin: 0 auto 16px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.system { position: absolute; left: 0; width: 816px; }
+.system svg { overflow: visible; }
