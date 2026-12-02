@@ -1,6 +1,8 @@
+import base64
 import json
 import re
 import threading
+import webview
 from services import mic_recording as mic
 from services.timing_service import TimingService
 from services.metronome import Metronome
@@ -82,6 +84,22 @@ class Api:
 
     def stop(self):
         self._stop.set()
+
+    # the page builds the PDF (gui/web/score.js) and hands it over as base64; this asks where to save it
+    def save_pdf(self, pdf_base64):
+        try:
+            path = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='Transcription.pdf',
+                                                   file_types=('PDF (*.pdf)',))
+            if not path:
+                return {'cancelled': True}
+            path = path if isinstance(path, str) else path[0]
+            if not path.lower().endswith('.pdf'):
+                path += '.pdf'
+            with open(path, 'wb') as file:
+                file.write(base64.b64decode(pdf_base64))
+            return {'saved': path}
+        except Exception as error:
+            return {'error': f"Couldn't save the PDF: {error}"}
 
     def _run(self, timing):
         try:

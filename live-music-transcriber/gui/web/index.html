@@ -5,6 +5,8 @@
   <title>Live Music Transcriber</title>
   <link rel="stylesheet" href="style.css">
   <script src="vendor/vexflow.js"></script>
+  <script src="vendor/jspdf.umd.min.js"></script>
+  <script src="vendor/svg2pdf.umd.min.js"></script>
   <script src="score.js" defer></script>
 </head>
 <body>
@@ -28,6 +30,11 @@
     <section class="buttons">
       <button id="start" disabled>Start</button>
       <button id="stop" disabled>Stop</button>
+    </section>
+
+    <section>
+      <h2>Export</h2>
+      <button id="save" class="wide" disabled>Save as PDF</button>
     </section>
 
     <section>

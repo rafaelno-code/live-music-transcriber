@@ -67,6 +67,7 @@ button {
   cursor: pointer;
 }
 button:disabled { opacity: 0.45; cursor: default; }
+button.wide { width: 100%; }
 #start:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* the right side: the metronome across the top, the score scrolling underneath */

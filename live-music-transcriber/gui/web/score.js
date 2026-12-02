@@ -356,6 +356,7 @@ function setRunning(value) {
   $('signature').disabled = value;
   $('stop').disabled = !value;
   $('start').disabled = value || !api() || $('error').textContent !== '';
+  updateSave();
 }
 
 function showSilence(visible) {
@@ -401,6 +402,44 @@ async function start() {
   }
   signature = result.signature;
   drawBeats(result.beats);
+}
+
+// saving is possible whenever nothing is recording, even with nothing on the page (blank staff paper)
+function updateSave() {
+  $('save').disabled = running;
+}
+
+// turns the pages into a letter-sized PDF exactly as they're drawn: each line of music is an SVG, which svg2pdf
+// copies into the PDF as vector graphics (sharp at any zoom). Python then asks where to save it
+async function savePdf() {
+  if (running || !api()) return;
+  $('save').disabled = true;
+  setStatus('Making the PDF…');
+  try {
+    const pdf = new window.jspdf.jsPDF({ unit: 'pt', format: 'letter' });  // 612 x 792 pt
+    const scale = 72 / 96;  // the page is laid out at 96 px per inch; a PDF point is 1/72 inch
+    for (const [number, page] of pages.entries()) {
+      if (number > 0) pdf.addPage('letter');
+      for (const system of page.systems) {
+        const svg = system.querySelector('svg');
+        if (!svg) continue;
+        await pdf.svg(svg, {
+          x: 0,
+          y: parseFloat(system.style.top) * scale,
+          width: PAGE_W * scale,
+          height: layout().drawH * scale,
+        });
+      }
+    }
+    const result = await api().save_pdf(pdf.output('datauristring').split(',')[1]);
+    if (result.error) $('error').textContent = result.error;
+    setStatus(result.saved ? `Saved ${result.saved.split('/').pop()}` : 'Ready');
+  } catch (error) {
+    console.error('Could not make the PDF:', error);
+    $('error').textContent = 'Couldn’t make the PDF';
+    setStatus('Ready');
+  }
+  updateSave();
 }
 
 function stop() {
@@ -483,6 +522,7 @@ for (const input of [$('bpm'), $('signature')]) {
 }
 $('staff').addEventListener('change', (e) => setStaff(e.target.value));
 $('start').addEventListener('click', start);
+$('save').addEventListener('click', savePdf);
 $('stop').addEventListener('click', stop);
 window.addEventListener('resize', fitToWindow);
 
