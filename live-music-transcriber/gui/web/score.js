@@ -9,14 +9,18 @@ const PAGE_H = 1056;
 const MARGIN_X = 56;
 const MARGIN_TOP = 40;
 const MARGIN_BOTTOM = 60;
-const MEASURES_PER_SYSTEM = 4;
+const MEASURES_PER_SYSTEM = 4;  // at most: a line holds fewer when its measures are too crowded to fit
+const LINE_W = PAGE_W - 2 * MARGIN_X;
+const MEASURE_W = LINE_W / MEASURES_PER_SYSTEM;  // the usual width of a measure; a crowded one gets wider
+const NOTE_PADDING = 24;      // room a measure gets on top of the least its notes need
+const BARLINE_GAP = 20;       // space kept clear between a measure's last note and its bar line
 const STAFF_GAP = 80;         // from the top of the treble staff to the top of the bass staff on a grand staff
 
 // the Staff dropdown: which clefs a line of music has, the distance from one line of music to the next (systemH)
 // and the drawing area of one line (drawH, leaves room for ledger lines)
 const LAYOUTS = {
-  treble: { clefs: ['treble'], systemH: 90, drawH: 120 },
-  bass: { clefs: ['bass'], systemH: 90, drawH: 120 },
+  treble: { clefs: ['treble'], systemH: 110, drawH: 140 },
+  bass: { clefs: ['bass'], systemH: 110, drawH: 140 },
   grand: { clefs: ['treble', 'bass'], systemH: 180, drawH: 210 },
 };
 const REST_KEYS = { treble: 'b/4', bass: 'd/3' };        // the middle line of each staff, where rests sit
@@ -36,6 +40,9 @@ let fileName = null;    // the audio file being (or last) transcribed, null for 
 let signature = [4, 4];
 let finished = false;   // recording stopped: the last measure gets a final bar line
 let pages = [];         // [{ el, systems: [div, ...] }]
+let lines = [];         // lines[i] = { start, widths }: line i of music holds measures start, start + 1, ... at these widths
+let noteWidths = [];    // noteWidths[n] = { count, width }: the least room the first `count` items of measure n need
+const overheads = new Map();  // room taken by the clef, time signature and bar line, for each kind of measure
 let running = false;
 let checkId = 0;
 
@@ -47,7 +54,88 @@ const layout = () => LAYOUTS[staff];
 const systemsPerPage = () => Math.floor((PAGE_H - MARGIN_TOP - MARGIN_BOTTOM) / layout().systemH);
 
 function systemsUsed() {
-  return Math.max(1, Math.ceil(measures.length / MEASURES_PER_SYSTEM));
+  return Math.max(1, lines.length);
+}
+
+// the line of music measure `number` (0-based) is on
+function lineOf(number) {
+  for (let i = lines.length - 1; i >= 0; i--) if (number >= lines[i].start) return i;
+  return 0;
+}
+
+// the least room measure `number`'s notes need without running into each other. Only the measure being played
+// changes, so the answer is kept until more notes arrive in it
+function notesWidth(number) {
+  const items = measures[number];
+  const known = noteWidths[number];
+  if (known && known.count === items.length) return known.width;
+  let width = 0;
+  if (items.length) {
+    const { clefs } = layout();
+    const staves = clefs.map((clef, s) => new VF.Stave(0, s * STAFF_GAP, MEASURE_W));
+    // laid out as tightly as VexFlow goes: the right edge of the last note is the width they need
+    // (Formatter.preCalculateMinTotalWidth leaves out accidentals and comes up short)
+    const { voices } = prepareMeasure(staves, clefs, items);
+    const formatter = new VF.Formatter();
+    voices.forEach((voice) => formatter.joinVoices([voice]));
+    formatter.format(voices);
+    width = Math.max(...voices.flatMap((voice) => voice.getTickables()
+      .map((note) => note.getTickContext().getX() + note.getTickContext().getWidth())));
+  }
+  noteWidths[number] = { count: items.length, width };
+  return width;
+}
+
+// the room in a measure that isn't for notes: the clef at the start of a line, the time signature in measure 1, the
+// bar line at the end
+function overhead(withClef, withTime) {
+  const key = `${staff} ${signature} ${withClef} ${withTime}`;
+  if (!overheads.has(key)) {
+    overheads.set(key, Math.max(...layout().clefs.map((clef) => {
+      const stave = new VF.Stave(0, 0, MEASURE_W).setBegBarType(VF.BarlineType.NONE);
+      if (withClef) stave.addClef(clef);
+      if (withTime) stave.addTimeSignature(`${signature[0]}/${signature[1]}`);
+      return MEASURE_W - (stave.getNoteEndX() - stave.getNoteStartX());
+    })));
+  }
+  return overheads.get(key);
+}
+
+// splits the measures into lines: each measure is its usual width, or wider if its notes need it, and a line takes
+// measures until the next one doesn't fit (at most MEASURES_PER_SYSTEM). Every line but the last is then stretched
+// to the full width of the page; the last one (where the music is still being added) ends in blank staff paper
+function layOut() {
+  const result = [];
+  for (let number = 0; number < measures.length;) {
+    const line = { start: number, widths: [] };
+    let used = 0;
+    while (number < measures.length && line.widths.length < MEASURES_PER_SYSTEM) {
+      const needs = notesWidth(number) + NOTE_PADDING + BARLINE_GAP + overhead(!line.widths.length, number === 0);
+      const width = Math.min(LINE_W, Math.max(MEASURE_W, needs));
+      if (line.widths.length && used + width > LINE_W + 0.5) break;
+      line.widths.push(width);
+      used += width;
+      number++;
+    }
+    result.push(line);
+  }
+  for (const line of result.slice(0, -1)) {
+    const extra = (LINE_W - line.widths.reduce((a, b) => a + b, 0)) / line.widths.length;
+    line.widths = line.widths.map((width) => width + extra);
+  }
+  return result;
+}
+
+// works the lines out again after a change and returns the ones that moved or changed width
+function relayOut() {
+  const old = lines;
+  lines = layOut();
+  ensurePages();
+  const changed = [];
+  for (let i = 0; i < Math.max(old.length, lines.length); i++) {
+    if (JSON.stringify(old[i]) !== JSON.stringify(lines[i])) changed.push(i);
+  }
+  return changed;
 }
 
 // adds or removes letter pages so there's room for every measure (always at least one page of blank staff)
@@ -78,9 +166,9 @@ function systemHost(index) {
   return page && page.systems[index % systemsPerPage()];
 }
 
-// redraws one line of music: its measures (up to MEASURES_PER_SYSTEM), then blank staff to the right margin.
+// redraws one line of music: its measures (as laid out in `lines`), then blank staff to the right margin.
 // On a grand staff a line is a treble and a bass staff joined by a brace, with the bar lines running through both.
-// Only the line a change lands on is redrawn, so the cost stays the same however long the recording gets
+// Only the lines a change lands on are redrawn, so the cost stays the same however long the recording gets
 function drawSystem(index) {
   const host = systemHost(index);
   if (!host) return;
@@ -90,12 +178,13 @@ function drawSystem(index) {
     const renderer = new VF.Renderer(host, VF.Renderer.Backends.SVG);
     renderer.resize(PAGE_W, drawH);
     const context = renderer.getContext();
-    const first = index * MEASURES_PER_SYSTEM;
-    const width = (PAGE_W - 2 * MARGIN_X) / MEASURES_PER_SYSTEM;
+    const line = lines[index] || { start: measures.length, widths: [] };
+    const first = line.start;
     let x = MARGIN_X;
     const drawn = [];  // the VexFlow note of each note and rest, measure by measure
-    measures.slice(first, first + MEASURES_PER_SYSTEM).forEach((items, k) => {
+    line.widths.forEach((width, k) => {
       const number = first + k;
+      const items = measures[number];
       const last = finished && number === measures.length - 1;
       const staves = clefs.map((clef, s) => {
         const stave = new VF.Stave(x, s * STAFF_GAP, width).setBegBarType(VF.BarlineType.NONE);
@@ -141,12 +230,12 @@ function connect(context, staves, ...types) {
   }
 }
 
-// draws one measure on its staff, or on both staves of a grand staff, and returns the VexFlow note of each item.
+// builds one measure's voices on its staff, or on both staves of a grand staff, and the VexFlow note of each item.
 // On a grand staff each staff gets its own voice: a note drawn on the other staff leaves an invisible gap
 // (a GhostNote) of the same length, so both staves keep time together. A staff with nothing on it in a measure
-// gets a whole-measure rest
-function drawMeasure(context, staves, clefs, items) {
-  if (!items.length) return [];
+// gets a whole-measure rest. A measure that isn't over yet is filled out with an invisible gap for the time still to
+// come, so its notes sit where they'll stay instead of being spread across the whole measure
+function prepareMeasure(staves, clefs, items) {
   const drawn = [];
   const parts = staves.map((stave, s) => {
     const onStaff = (item) => (staves.length > 1 && item.lower ? 1 : 0) === s;
@@ -154,23 +243,36 @@ function drawMeasure(context, staves, clefs, items) {
     const tickables = used
       ? items.map((item, i) => (onStaff(item) ? (drawn[i] = toStaveNote(item, clefs[s])) : toGhostNote(item)))
       : [measureRest(clefs[s])];
+    // every triplet group is a tuplet on both staves (so the gaps keep time); its bracket shows where its notes are.
+    // Made before the voice, which counts the notes' (shortened) lengths as they're added
+    const tuplets = used ? tripletGroups(items)
+      .map(([start, end]) => ({ start, end, tuplet: new VF.Tuplet(tickables.slice(start, end), { num_notes: 3, notes_occupied: 2 }) }))
+      .filter(({ start, end }) => items.slice(start, end).every(onStaff))
+      .map(({ tuplet }) => tuplet) : [];
     const voice = new VF.Voice({ num_beats: signature[0], beat_value: signature[1] })
       .setMode(VF.Voice.Mode.SOFT)  // measures aren't always exactly full: short slop is dropped
       .addTickables(tickables);
+    const missing = voice.getTotalTicks().clone().subtract(voice.getTicksUsed()).value();
+    if (missing > 0) {
+      const rest = new VF.GhostNote({ duration: '16' });
+      rest.setIntrinsicTicks(missing);
+      voice.addTickable(rest);
+    }
     voice.setStave(stave);
-    if (!used) return { voice, beams: [], tuplets: [] };
-    // every triplet group is a tuplet on both staves (so the gaps keep time); its bracket shows where its notes are
-    const tuplets = tripletGroups(items)
-      .map(([start, end]) => ({ start, end, tuplet: new VF.Tuplet(tickables.slice(start, end), { num_notes: 3, notes_occupied: 2 }) }))
-      .filter(({ start, end }) => items.slice(start, end).every(onStaff))
-      .map(({ tuplet }) => tuplet);
+    if (!used) return { voice, beams: [], tuplets };
     VF.Accidental.applyAccidentals([voice], 'C');
     return { voice, beams: beamRuns(items, tickables, onStaff), tuplets };
   });
-  const voices = parts.map((part) => part.voice);
+  return { parts, voices: parts.map((part) => part.voice), drawn };
+}
+
+// draws one measure and returns the VexFlow note of each item
+function drawMeasure(context, staves, clefs, items) {
+  if (!items.length) return [];
+  const { parts, voices, drawn } = prepareMeasure(staves, clefs, items);
   const formatter = new VF.Formatter();
   voices.forEach((voice) => formatter.joinVoices([voice]));
-  formatter.format(voices, staves[0].getNoteEndX() - staves[0].getNoteStartX());
+  formatter.format(voices, staves[0].getNoteEndX() - staves[0].getNoteStartX() - BARLINE_GAP);
   parts.forEach(({ voice, beams, tuplets }, s) => {
     voice.draw(context, staves[s]);
     beams.forEach((beam) => beam.setContext(context).draw());
@@ -284,16 +386,19 @@ function tripletGroups(items) {
 }
 
 function redrawAll() {
+  noteWidths = [];
+  lines = layOut();
   ensurePages();
   for (let i = 0; i < pages.length * systemsPerPage(); i++) drawSystem(i);
 }
 
-// makes sure measure `number` exists (new measures start empty) and redraws its line
+// makes sure measure `number` exists (new measures start empty) and redraws its line, along with any line whose
+// measures moved (a measure that grows too wide for its line moves to the next one)
 function showMeasure(number) {
   while (measures.length < number) measures.push([]);
-  ensurePages();
-  const index = Math.floor((number - 1) / MEASURES_PER_SYSTEM);
-  drawSystem(index);
+  const changed = relayOut();
+  const index = lineOf(number - 1);
+  new Set([...changed, index]).forEach(drawSystem);
   const host = systemHost(index);
   if (host) host.scrollIntoView({ block: 'nearest' });
 }
@@ -529,9 +634,8 @@ const handlers = {
     const before = addPiece(piece);
     showMeasure(piece.measure);
     // continuing a tie from the line above: that line gets its half of the tie
-    const line = Math.floor((piece.measure - 1) / MEASURES_PER_SYSTEM);
-    if (piece.tie_prev && before && before.item.tie_next && Math.floor(before.number / MEASURES_PER_SYSTEM) !== line) {
-      drawSystem(line - 1);
+    if (piece.tie_prev && before && before.item.tie_next && lineOf(before.number) !== lineOf(piece.measure - 1)) {
+      drawSystem(lineOf(before.number));
     }
   },
   progress({ percent }) {
