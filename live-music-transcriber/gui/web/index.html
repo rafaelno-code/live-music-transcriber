@@ -8,20 +8,43 @@
   <script src="score.js" defer></script>
 </head>
 <body>
-  <header id="toolbar">
-    <div class="row">
-      <label>BPM <input id="bpm" value="120" maxlength="3" autocomplete="off" spellcheck="false"></label>
-      <label>Time <input id="signature" value="4/4" maxlength="5" autocomplete="off" spellcheck="false"></label>
+  <aside id="controls">
+    <h1>Live Music Transcriber</h1>
+
+    <section>
+      <h2>Settings</h2>
+      <label class="field">BPM <input id="bpm" value="120" maxlength="3" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Time signature <input id="signature" value="4/4" maxlength="5" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Staff
+        <select id="staff">
+          <option value="treble">Treble</option>
+          <option value="bass">Bass</option>
+          <option value="grand">Grand staff</option>
+        </select>
+      </label>
+      <p id="error" role="alert"></p>
+    </section>
+
+    <section class="buttons">
       <button id="start" disabled>Start</button>
       <button id="stop" disabled>Stop</button>
-      <div id="beats" aria-label="Beat counter"></div>
-    </div>
-    <div class="row">
-      <span id="status">Loading…</span>
+    </section>
+
+    <section>
+      <h2>Status</h2>
+      <p id="status">Loading…</p>
       <div id="silence" hidden><div></div></div>
-      <span id="error" role="alert"></span>
-    </div>
-  </header>
-  <main id="paper"></main>
+    </section>
+  </aside>
+
+  <div id="score">
+    <header id="metronome">
+      <span id="beat-label">Metronome</span>
+      <div id="beats" aria-label="Metronome"></div>
+    </header>
+    <main id="desk">
+      <div id="paper"></div>
+    </main>
+  </div>
 </body>
 </html>

@@ -3,7 +3,8 @@ import re
 import threading
 from services import mic_recording as mic
 from services.timing_service import TimingService
-from services.transcriber import Transcriber, count_in
+from services.metronome import Metronome
+from services.transcriber import Transcriber
 
 MIN_BPM, MAX_BPM = 30, 300
 MAX_TOP = 16
@@ -60,11 +61,12 @@ class Api:
     def attach(self, window):
         self._window = window
 
-    # validates the settings as they're typed: the problems (if any) and the number of beats to show
+    # validates the settings as they're typed: the problems (if any), plus the time signature and number of beats to
+    # show when the time signature is valid
     def check(self, bpm_text, signature_text):
         _, signature, errors = check_settings(bpm_text, signature_text)
         beats = TimingService(120, mic.SAMPLE_RATE, signature).beats if signature else None
-        return {'errors': errors, 'beats': beats}
+        return {'errors': errors, 'beats': beats, 'signature': signature}
 
     def start(self, bpm_text, signature_text):
         if self._worker and self._worker.is_alive():
@@ -88,12 +90,17 @@ class Api:
                 self._send('phase', phase='room')
                 transcriber.read_room()
                 self._send('phase', phase='countin')
-                if count_in(timing, lambda beat: self._send('beat', beat=beat), self._stop):
+                # the metronome counts in, then keeps the beat until Stop. Recording starts on its downbeat
+                metronome = Metronome(timing, lambda beat, measure: self._send('beat', beat=beat, measure=measure),
+                                      self._stop)
+                metronome.start()
+                if metronome.wait_for_downbeat():
                     self._send('phase', phase='listening')
                     transcriber.listen(stream, self._stop)
                 transcriber.finish()
             self._send('stopped')
         except Exception as error:  # e.g. no microphone: tell the page instead of dying silently on this thread
+            self._stop.set()  # also stops the metronome
             self._send('error', message=f"Recording failed: {error}")
 
     def _piece(self, measure, note, frames, denomination, tie_prev, tie_next):
