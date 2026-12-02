@@ -68,6 +68,10 @@ button {
 }
 button:disabled { opacity: 0.45; cursor: default; }
 button.wide { width: 100%; }
+
+.check { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--muted); cursor: pointer; }
+.check input { width: auto; }
+.hint { margin-top: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 #start:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* the right side: the metronome across the top, the score scrolling underneath */
@@ -111,6 +115,10 @@ button.wide { width: 100%; }
 #silence div { height: 100%; width: 0; background: var(--accent); }
 #silence.running div { animation: fill 1s linear forwards; }
 @keyframes fill { to { width: 100%; } }
+
+/* how far through an audio file the transcription is */
+#progress { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+#progress div { height: 100%; width: 0; background: var(--accent); transition: width 150ms; }
 
 /* letter-sized pages at 96 px per inch; score.js zooms #paper so a whole page fits the right side */
 #desk { flex: 1; overflow: auto; }

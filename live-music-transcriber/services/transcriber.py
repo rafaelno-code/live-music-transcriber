@@ -1,6 +1,7 @@
 from services import mic_recording as mic, note_detection as nd
 import librosa
 import numpy as np
+import time
 
 # counts `measures` measures in, calling on_beat(beat) on every beat. Returns False if `stop` (a threading.Event)
 # was set before the count-in finished
@@ -44,16 +45,40 @@ class Transcriber:
         mic.discard_buffered()  # recording starts on beat 1, not during the count-in
         # audio reaches us stream.latency late, so the first that much was captured before the downbeat
         buffer = mic.read_chunk(stream.latency)[int(stream.latency * sr):]
-        prev_rms = np.empty(0, dtype=np.float32)
+        self.prev_rms = np.empty(0, dtype=np.float32)
         while not stop.is_set():
-            buffer = np.concatenate([buffer, mic.read_chunk(self.timing.beat_time)])
-            n_frames = 1 + (len(buffer) - nd.FRAME_LENGTH) // nd.HOP_LENGTH
-            f0, onsets, prev_rms = nd.detect_frequencies(buffer, sr, self.noise_floor, prev_rms)
-            buffer = buffer[n_frames * nd.HOP_LENGTH:]  # keep the tail for the next chunk
+            buffer = self.analyse(np.concatenate([buffer, mic.read_chunk(self.timing.beat_time)]))
 
-            finished, self.state = nd.track_notes(f0, onsets, self.state, self.min_frames, self.min_rest_frames)
-            self.show(finished)
-            self.advance_measures()
+    # transcribes a whole recording (e.g. an audio file, at mic.SAMPLE_RATE and starting on the downbeat) exactly like
+    # live audio: one beat at a time. With `started` (a time.perf_counter() value) it goes at the speed of the music, as
+    # if the recording were being played into the microphone from that moment: each beat is analysed once it has
+    # "finished playing". Without it, it goes as fast as it can. Stops early if `stop` is set, and calls
+    # on_progress(fraction done) after every beat. Call finish() afterwards
+    def transcribe(self, audio, stop, on_progress=lambda fraction: None, started=None):
+        sr = mic.SAMPLE_RATE
+        chunk = int(self.timing.beat_time * sr)
+        audio = np.concatenate([audio, np.zeros(nd.FRAME_LENGTH, dtype=np.float32)])  # so the last frames get analysed
+        buffer = np.empty(0, dtype=np.float32)
+        self.prev_rms = np.empty(0, dtype=np.float32)
+        for start in range(0, len(audio), chunk):
+            end = min(start + chunk, len(audio))
+            wait = started + end / sr - time.perf_counter() if started is not None else 0
+            if stop.wait(wait) if wait > 0 else stop.is_set():
+                break
+            buffer = self.analyse(np.concatenate([buffer, audio[start:end]]))
+            on_progress(end / len(audio))
+
+    # finds the notes in the next beat of audio and lines them up with the measures. Returns the tail of `buffer` that
+    # couldn't be analysed yet, to go in front of the next beat
+    def analyse(self, buffer):
+        if len(buffer) < nd.FRAME_LENGTH:
+            return buffer
+        n_frames = 1 + (len(buffer) - nd.FRAME_LENGTH) // nd.HOP_LENGTH
+        f0, onsets, self.prev_rms = nd.detect_frequencies(buffer, mic.SAMPLE_RATE, self.noise_floor, self.prev_rms)
+        finished, self.state = nd.track_notes(f0, onsets, self.state, self.min_frames, self.min_rest_frames)
+        self.show(finished)
+        self.advance_measures()
+        return buffer[n_frames * nd.HOP_LENGTH:]  # keep the tail for the next chunk
 
     # reports whatever was still playing (and any notes held back as a possible triplet) when recording stops
     def finish(self):

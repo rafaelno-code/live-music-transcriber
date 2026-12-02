@@ -32,6 +32,7 @@ const paper = $('paper');
 let measures = [];      // measures[i] = notes and rests of measure i + 1, as sent by Python
 let staff = 'treble';   // the Staff dropdown
 let lastLower = false;  // the last note was below C4 (a rest goes on the same staff as the note before it)
+let fileName = null;    // the audio file being (or last) transcribed, null for the microphone
 let signature = [4, 4];
 let finished = false;   // recording stopped: the last measure gets a final bar line
 let pages = [];         // [{ el, systems: [div, ...] }]
@@ -297,6 +298,19 @@ function showMeasure(number) {
   if (host) host.scrollIntoView({ block: 'nearest' });
 }
 
+// adds a note or rest sent by Python to its measure, and works out which staff it goes on in grand staff mode.
+// Returns the note or rest that came before it
+function addPiece({ measure, key, value, rest, frames, tie_prev, tie_next }) {
+  while (measures.length < measure) measures.push([]);
+  const before = lastItemBefore(measure);
+  const lower = rest ? lastLower : parseInt(key.split('/')[1], 10) < LOWEST_TREBLE_OCTAVE;  // 'c#/3' -> octave 3
+  lastLower = lower;
+  measures[measure - 1].push({ key, value, rest, frames, tie_prev, tie_next, lower });
+  // a held note cut at the bar line live is only known to be tied once its continuation arrives: mark both
+  if (tie_prev && before && before.item.key === key) before.item.tie_next = true;
+  return before;
+}
+
 // drops the measures after the last one with a note in it: the silence between finishing and pressing Stop
 function truncate() {
   let last = measures.length - 1;
@@ -354,9 +368,16 @@ function setRunning(value) {
   running = value;
   $('bpm').disabled = value;
   $('signature').disabled = value;
+  $('detect').disabled = value;
   $('stop').disabled = !value;
   $('start').disabled = value || !api() || $('error').textContent !== '';
+  $('open').disabled = value || !api();
   updateSave();
+}
+
+function showProgress(percent) {
+  $('progress').hidden = percent === null;
+  $('progress').firstElementChild.style.width = `${percent || 0}%`;
 }
 
 function showSilence(visible) {
@@ -385,8 +406,32 @@ async function check() {
   setRunning(false);
 }
 
+// starts from an empty score (recording from the microphone, or an audio file)
+function newScore(newSignature, beats) {
+  measures = [];
+  finished = false;
+  lastLower = false;
+  signature = newSignature;
+  drawBeats(beats);
+  redrawAll();
+}
+
+// asks Python for an audio file to transcribe. The score is only cleared once a file has actually been chosen
+async function openFile() {
+  if (running || !api()) return;
+  setRunning(true);
+  showErrors();
+  setStatus('Choose an audio file…');
+  const result = await api().open_file($('bpm').value, $('signature').value, $('detect').checked);
+  if (result.cancelled || !showErrors(result.errors)) {
+    setRunning(false);
+    setStatus('Ready');
+  }
+}
+
 async function start() {
   if (running || !api()) return;
+  fileName = null;
   setRunning(true);
   showErrors();
   measures = [];
@@ -452,8 +497,18 @@ function stop() {
 // ---------- events from Python ----------
 
 const handlers = {
-  phase({ phase }) {
+  phase({ phase, name, signature: fileSignature, beats }) {
     showSilence(phase === 'room');
+    if (phase === 'reading') {  // an audio file was chosen: start a new score
+      fileName = name;
+      newScore(fileSignature, beats);
+      setStatus(`Reading ${name}…`);
+    }
+    if (phase === 'transcribing') {  // the file is being played through the transcriber in real time
+      setStatus(`Transcribing ${name}…`);
+      showProgress(0);
+      showMeasure(1);
+    }
     if (phase === 'room') setStatus('Reading the room — stay silent for 1 second');
     if (phase === 'countin') setStatus('Count-in');
     if (phase === 'listening') {
@@ -469,33 +524,41 @@ const handlers = {
   measure({ number }) {
     showMeasure(number);
   },
-  piece({ measure, key, value, rest, frames, tie_prev, tie_next }) {
-    showMeasure(measure);
-    const before = lastItemBefore(measure);
-    const lower = rest ? lastLower : parseInt(key.split('/')[1], 10) < LOWEST_TREBLE_OCTAVE;  // 'c#/3' -> octave 3
-    lastLower = lower;
-    measures[measure - 1].push({ key, value, rest, frames, tie_prev, tie_next, lower });
-    const line = Math.floor((measure - 1) / MEASURES_PER_SYSTEM);
-    // a held note cut at the bar line live is only known to be tied once its continuation arrives: mark both
-    if (tie_prev && before && before.item.key === key) {
-      before.item.tie_next = true;
-      if (Math.floor((before.number) / MEASURES_PER_SYSTEM) !== line) drawSystem(line - 1);
+  // one note or rest heard live: added, then its line is redrawn
+  piece(piece) {
+    const before = addPiece(piece);
+    showMeasure(piece.measure);
+    // continuing a tie from the line above: that line gets its half of the tie
+    const line = Math.floor((piece.measure - 1) / MEASURES_PER_SYSTEM);
+    if (piece.tie_prev && before && before.item.tie_next && Math.floor(before.number / MEASURES_PER_SYSTEM) !== line) {
+      drawSystem(line - 1);
     }
-    drawSystem(line);
+  },
+  progress({ percent }) {
+    showProgress(percent);
+    setStatus(`Transcribing ${fileName} — ${percent}%`);
+  },
+  // the tempo detected in an audio file
+  tempo({ bpm }) {
+    $('bpm').value = bpm;
   },
   stopped() {
     showSilence(false);
     highlightBeat(null);
     $('beat-label').textContent = 'Metronome';
+    showProgress(null);
     truncate();
     finished = true;
     redrawAll();
-    setStatus(measures.length ? `Stopped — ${measures.length} measure${measures.length === 1 ? '' : 's'}` : 'Stopped — nothing was played');
+    const count = `${measures.length} measure${measures.length === 1 ? '' : 's'}`;
+    if (fileName) setStatus(measures.length ? `${fileName} — ${count} at ${$('bpm').value} BPM` : `No notes found in ${fileName}`);
+    else setStatus(measures.length ? `Stopped — ${count}` : 'Stopped — nothing was played');
     setRunning(false);
     check();
   },
   error({ message }) {
     showSilence(false);
+    showProgress(null);
     highlightBeat(null);
     $('beat-label').textContent = 'Metronome';
     $('error').textContent = message;
@@ -523,6 +586,7 @@ for (const input of [$('bpm'), $('signature')]) {
 $('staff').addEventListener('change', (e) => setStaff(e.target.value));
 $('start').addEventListener('click', start);
 $('save').addEventListener('click', savePdf);
+$('open').addEventListener('click', openFile);
 $('stop').addEventListener('click', stop);
 window.addEventListener('resize', fitToWindow);
 
