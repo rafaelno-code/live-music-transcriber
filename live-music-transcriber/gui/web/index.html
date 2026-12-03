@@ -5,6 +5,8 @@
   <title>Live Music Transcriber</title>
   <link rel="stylesheet" href="style.css">
   <script src="vendor/vexflow.js"></script>
+  <script src="vendor/jspdf.umd.min.js"></script>
+  <script src="vendor/svg2pdf.umd.min.js"></script>
   <script src="score.js" defer></script>
 </head>
 <body>
@@ -13,7 +15,7 @@
 
     <section>
       <h2>Settings</h2>
-      <label class="field">BPM <input id="bpm" value="120" maxlength="3" autocomplete="off" spellcheck="false"></label>
+      <label class="field">BPM <input id="bpm" value="120" maxlength="5" autocomplete="off" spellcheck="false"></label>
       <label class="field">Time signature <input id="signature" value="4/4" maxlength="5" autocomplete="off" spellcheck="false"></label>
       <label class="field">Staff
         <select id="staff">
@@ -31,9 +33,22 @@
     </section>
 
     <section>
+      <h2>Audio file</h2>
+      <label class="check"><input type="checkbox" id="detect" checked> Detect tempo from the file</label>
+      <button id="open" class="wide" disabled>Open audio file…</button>
+      <p class="hint">Any audio format, at least 5 seconds. Uses the time signature and staff above.</p>
+    </section>
+
+    <section>
+      <h2>Export</h2>
+      <button id="save" class="wide" disabled>Save as PDF</button>
+    </section>
+
+    <section>
       <h2>Status</h2>
       <p id="status">Loading…</p>
       <div id="silence" hidden><div></div></div>
+      <div id="progress" hidden><div></div></div>
     </section>
   </aside>
 
