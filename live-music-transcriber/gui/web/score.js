@@ -15,9 +15,13 @@ const MEASURE_W = LINE_W / MEASURES_PER_SYSTEM;  // the usual width of a measure
 const NOTE_PADDING = 24;      // room a measure gets on top of the least its notes need
 const BARLINE_GAP = 20;       // space kept clear between a measure's last note and its bar line
 const STAFF_GAP = 80;         // from the top of the treble staff to the top of the bass staff on a grand staff
+// drawing room above and below each line's staves, so notes on many ledger lines aren't cut off (in the PDF too)
+const HEADROOM = 120;
+const FOOTROOM = 120;
+const NOTE_CLEARANCE = 8;  // space between notes far off a staff and the next line of music
 
-// the Staff dropdown: which clefs a line of music has, the distance from one line of music to the next (systemH)
-// and the drawing area of one line (drawH, leaves room for ledger lines)
+// the Staff dropdown: which clefs a line of music has, the usual distance from one line to the next (systemH) and the
+// height of its staves (drawH)
 const LAYOUTS = {
   treble: { clefs: ['treble'], systemH: 110, drawH: 140 },
   bass: { clefs: ['bass'], systemH: 110, drawH: 140 },
@@ -40,6 +44,7 @@ let fileName = null;    // the audio file being (or last) transcribed, null for 
 let signature = [4, 4];
 let finished = false;   // recording stopped: the last measure gets a final bar line
 let pages = [];         // [{ el, systems: [div, ...] }]
+let systems = [];       // systems[i] = { el, top, bottom }: line i and the vertical band it needs (see bandOf)
 let lines = [];         // lines[i] = { start, widths }: line i of music holds measures start, start + 1, ... at these widths
 let noteWidths = [];    // noteWidths[n] = { count, width }: the least room the first `count` items of measure n need
 const overheads = new Map();  // room taken by the clef, time signature and bar line, for each kind of measure
@@ -51,12 +56,6 @@ const api = () => window.pywebview && window.pywebview.api;
 // ---------- drawing ----------
 
 const layout = () => LAYOUTS[staff];
-const systemsPerPage = () => Math.floor((PAGE_H - MARGIN_TOP - MARGIN_BOTTOM) / layout().systemH);
-
-function systemsUsed() {
-  return Math.max(1, lines.length);
-}
-
 // the line of music measure `number` (0-based) is on
 function lineOf(number) {
   for (let i = lines.length - 1; i >= 0; i--) if (number >= lines[i].start) return i;
@@ -130,7 +129,7 @@ function layOut() {
 function relayOut() {
   const old = lines;
   lines = layOut();
-  ensurePages();
+  placeSystems();
   const changed = [];
   for (let i = 0; i < Math.max(old.length, lines.length); i++) {
     if (JSON.stringify(old[i]) !== JSON.stringify(lines[i])) changed.push(i);
@@ -138,45 +137,76 @@ function relayOut() {
   return changed;
 }
 
-// adds or removes letter pages so there's room for every measure (always at least one page of blank staff)
-function ensurePages() {
-  const needed = Math.ceil(systemsUsed() / systemsPerPage());
-  while (pages.length < needed) addPage();
-  while (pages.length > needed) pages.pop().el.remove();
+// the vertical band a line takes on the page: its staves and the usual gap, stretched to fit notes far off the staff
+function bandOf(el) {
+  const band = { top: HEADROOM, bottom: HEADROOM + layout().systemH };
+  const svg = el.querySelector('svg');
+  if (!svg) return band;
+  const box = svg.getBBox();
+  return {
+    top: Math.min(band.top, box.y - NOTE_CLEARANCE),
+    bottom: Math.max(band.bottom, box.y + box.height + NOTE_CLEARANCE),
+  };
 }
 
-function addPage() {
-  const el = document.createElement('div');
-  el.className = 'page';
-  const systems = [];
-  for (let k = 0; k < systemsPerPage(); k++) {
-    const system = document.createElement('div');
-    system.className = 'system';
-    system.style.top = `${MARGIN_TOP + k * layout().systemH}px`;
-    el.appendChild(system);
-    systems.push(system);
+// stacks the lines down the pages, starting a new page when the next one doesn't fit, and fills the last page with
+// blank staff. Only new lines are drawn here; the rest are just moved
+function placeSystems() {
+  const limit = PAGE_H - MARGIN_BOTTOM;
+  pages.forEach((page) => { page.systems = []; });
+  let p = -1;
+  let y = Infinity;
+  let i = 0;
+  for (;; i++) {
+    const blank = i >= lines.length;
+    if (blank && i > 0 && y + layout().systemH > limit) break;  // the last page is full
+    if (!systems[i]) {
+      const el = document.createElement('div');
+      el.className = 'system';
+      paper.appendChild(el);  // in the document so it can be measured; moved onto its page below
+      systems[i] = { el, top: HEADROOM, bottom: HEADROOM + layout().systemH };
+      drawSystem(i);
+    }
+    const { el, top, bottom } = systems[i];
+    if (y + bottom - top > limit && (p < 0 || pages[p].systems.length)) {
+      p++;
+      y = MARGIN_TOP;
+      if (!pages[p]) {
+        const page = document.createElement('div');
+        page.className = 'page';
+        paper.appendChild(page);
+        pages[p] = { el: page, systems: [] };
+      }
+    }
+    el.style.top = `${y - top}px`;
+    if (el.parentNode !== pages[p].el) pages[p].el.appendChild(el);
+    pages[p].systems.push(el);
+    y += bottom - top;
   }
-  paper.appendChild(el);
-  pages.push({ el, systems });
-  systems.forEach((_, k) => drawSystem((pages.length - 1) * systemsPerPage() + k));
+  systems.splice(i).forEach((system) => system.el.remove());
+  pages.splice(p + 1).forEach((page) => page.el.remove());
 }
 
-function systemHost(index) {
-  const page = pages[Math.floor(index / systemsPerPage())];
-  return page && page.systems[index % systemsPerPage()];
+// redraws these lines, and re-stacks the pages if any of them changed height
+function redraw(indices) {
+  let moved = false;
+  for (const index of indices) moved = drawSystem(index) || moved;
+  if (moved) placeSystems();
 }
 
 // redraws one line of music: its measures (as laid out in `lines`), then blank staff to the right margin.
 // On a grand staff a line is a treble and a bass staff joined by a brace, with the bar lines running through both.
-// Only the lines a change lands on are redrawn, so the cost stays the same however long the recording gets
+// Only the lines a change lands on are redrawn, so the cost stays the same however long the recording gets.
+// Returns whether the line's height changed
 function drawSystem(index) {
-  const host = systemHost(index);
-  if (!host) return;
+  const system = systems[index];
+  if (!system) return false;
+  const host = system.el;
   host.innerHTML = '';
   try {
     const { clefs, drawH } = layout();
     const renderer = new VF.Renderer(host, VF.Renderer.Backends.SVG);
-    renderer.resize(PAGE_W, drawH);
+    renderer.resize(PAGE_W, HEADROOM + drawH + FOOTROOM);
     const context = renderer.getContext();
     const line = lines[index] || { start: measures.length, widths: [] };
     const first = line.start;
@@ -187,7 +217,7 @@ function drawSystem(index) {
       const items = measures[number];
       const last = finished && number === measures.length - 1;
       const staves = clefs.map((clef, s) => {
-        const stave = new VF.Stave(x, s * STAFF_GAP, width).setBegBarType(VF.BarlineType.NONE);
+        const stave = new VF.Stave(x, HEADROOM + s * STAFF_GAP, width).setBegBarType(VF.BarlineType.NONE);
         if (k === 0) stave.addClef(clef);
         if (number === 0) stave.addTimeSignature(`${signature[0]}/${signature[1]}`);
         if (last) stave.setEndBarType(VF.BarlineType.END);
@@ -208,7 +238,7 @@ function drawSystem(index) {
     if (PAGE_W - MARGIN_X - x > 1) {  // the rest of the line is blank staff paper: no clef, no bar lines
       const preview = index === 0 && !measures.length;  // nothing recorded: show the chosen clef and time signature
       const blank = clefs.map((clef, s) => {
-        const stave = new VF.Stave(x, s * STAFF_GAP, PAGE_W - MARGIN_X - x)
+        const stave = new VF.Stave(x, HEADROOM + s * STAFF_GAP, PAGE_W - MARGIN_X - x)
           .setBegBarType(VF.BarlineType.NONE)
           .setEndBarType(VF.BarlineType.NONE);
         if (preview) stave.addClef(clef).addTimeSignature(`${signature[0]}/${signature[1]}`);
@@ -220,6 +250,10 @@ function drawSystem(index) {
   } catch (error) {
     console.error(`Could not draw line ${index + 1}:`, error);
   }
+  const { top, bottom } = bandOf(host);
+  const moved = top !== system.top || bottom !== system.bottom;
+  Object.assign(system, { top, bottom });
+  return moved;
 }
 
 // joins the two staves of a grand staff (does nothing on a single staff)
@@ -388,8 +422,8 @@ function tripletGroups(items) {
 function redrawAll() {
   noteWidths = [];
   lines = layOut();
-  ensurePages();
-  for (let i = 0; i < pages.length * systemsPerPage(); i++) drawSystem(i);
+  systems.forEach((_, i) => drawSystem(i));
+  placeSystems();
 }
 
 // makes sure measure `number` exists (new measures start empty) and redraws its line, along with any line whose
@@ -398,9 +432,8 @@ function showMeasure(number) {
   while (measures.length < number) measures.push([]);
   const changed = relayOut();
   const index = lineOf(number - 1);
-  new Set([...changed, index]).forEach(drawSystem);
-  const host = systemHost(index);
-  if (host) host.scrollIntoView({ block: 'nearest' });
+  redraw(new Set([...changed, index]));
+  if (systems[index]) systems[index].el.scrollIntoView({ block: 'nearest' });
 }
 
 // adds a note or rest sent by Python to its measure, and works out which staff it goes on in grand staff mode.
@@ -432,6 +465,7 @@ function setStaff(value) {
   try { localStorage.setItem('staff', value); } catch (error) { /* not remembered, still works */ }
   pages.forEach((page) => page.el.remove());
   pages = [];
+  systems = [];
   redrawAll();
 }
 
@@ -506,7 +540,7 @@ async function check() {
   // a valid time signature shows straight away on the empty page (a finished recording keeps the one it was played in)
   if (result.signature && !measures.length && String(result.signature) !== String(signature)) {
     signature = result.signature;
-    drawSystem(0);
+    redraw([0]);
   }
   setRunning(false);
 }
@@ -527,7 +561,7 @@ async function openFile() {
   setRunning(true);
   showErrors();
   setStatus('Choose an audio file…');
-  const result = await api().open_file($('bpm').value, $('signature').value, $('detect').checked);
+  const result = await api().open_file($('bpm').value, $('signature').value, $('detect').checked, staff);
   if (result.cancelled || !showErrors(result.errors)) {
     setRunning(false);
     setStatus('Ready');
@@ -544,7 +578,7 @@ async function start() {
   lastLower = false;
   redrawAll();
   setStatus('Starting…');
-  const result = await api().start($('bpm').value, $('signature').value);
+  const result = await api().start($('bpm').value, $('signature').value, staff);
   if (!showErrors(result.errors)) {
     setRunning(false);
     setStatus('Ready');
@@ -577,7 +611,7 @@ async function savePdf() {
           x: 0,
           y: parseFloat(system.style.top) * scale,
           width: PAGE_W * scale,
-          height: layout().drawH * scale,
+          height: (HEADROOM + layout().drawH + FOOTROOM) * scale,
         });
       }
     }
@@ -635,7 +669,7 @@ const handlers = {
     showMeasure(piece.measure);
     // continuing a tie from the line above: that line gets its half of the tie
     if (piece.tie_prev && before && before.item.tie_next && lineOf(before.number) !== lineOf(piece.measure - 1)) {
-      drawSystem(lineOf(before.number));
+      redraw([lineOf(before.number)]);
     }
   },
   progress({ percent }) {

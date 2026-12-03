@@ -67,20 +67,20 @@ def detect_tempo(audio, sr, low, high):
 
 # the file's version of reading the room: 3 x the level of its quietest tenth, but at least 1% of its loudest moment
 # (-40 dB), so a file with perfect digital silence doesn't count every faint sound as a note
-def noise_floor(audio):
-    rms = librosa.feature.rms(y=audio, frame_length=nd.FRAME_LENGTH, hop_length=nd.HOP_LENGTH, center=False)[0]
+def noise_floor(audio, window=nd.DEFAULT_WINDOW):
+    rms = librosa.feature.rms(y=audio, frame_length=window.frame_length, hop_length=nd.HOP_LENGTH, center=False)[0]
     return max(3 * np.percentile(rms, 10), 0.01 * rms.max())
 
 # the audio from the first note on: measure 1 starts where the music starts (pickups aren't handled yet).
 # The first loud frame is found first, then the pitch detection is run on the second after it, because a frame only
-# reads as a note once most of its 2048-sample window is the note: starting at the first loud frame would leave a few
+# reads as a note once most of its window is the note: starting at the first loud frame would leave a few
 # frames of "silence" in front of the first note and push every bar line that much early
-def from_first_sound(audio, floor, sr):
-    rms = librosa.feature.rms(y=audio, frame_length=nd.FRAME_LENGTH, hop_length=nd.HOP_LENGTH, center=False)[0]
+def from_first_sound(audio, floor, sr, window=nd.DEFAULT_WINDOW):
+    rms = librosa.feature.rms(y=audio, frame_length=window.frame_length, hop_length=nd.HOP_LENGTH, center=False)[0]
     loud = np.flatnonzero(rms > floor)
     if not len(loud):
         return audio
     start = loud[0] * nd.HOP_LENGTH
-    f0, _, _ = nd.detect_frequencies(audio[start:start + sr], sr, floor, np.empty(0, dtype=np.float32))
+    f0, _ = nd.detect_frequencies(audio[start:start + sr], sr, floor, window)
     voiced = np.flatnonzero(~np.isnan(f0))
     return audio[start + (voiced[0] * nd.HOP_LENGTH if len(voiced) else 0):]
