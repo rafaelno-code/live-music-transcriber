@@ -1,0 +1,96 @@
+@startuml app-flow
+title Live Music Transcriber: app flow
+
+skinparam defaultFontName Helvetica
+skinparam shadowing false
+skinparam ArrowColor #555555
+skinparam ActivityBorderColor #555555
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityDiamondBackgroundColor #FFFFFF
+skinparam SwimlaneTitleFontStyle bold
+skinparam NoteBackgroundColor #FFF8DC
+skinparam NoteBorderColor #C9B458
+
+|#F4F2EE|Page (gui/web: score.js + VexFlow)|
+start
+:Open the window (python3 -m gui)
+draw blank staff paper;
+:User sets BPM, time signature
+and staff (treble / bass / grand);
+:Validate settings as they're typed\n(Api.check);
+
+if (User presses) then (Start)
+  |#E8EEF8|Api (gui/api.py)|
+  :start(): new TimingService
+  (tempo, time signature);
+  |#EAF4EA|Transcriber (services/transcriber.py)|
+  :read_room(): 1 s of silence
+  sets the noise floor;
+  |Api (gui/api.py)|
+  :Metronome: 2-measure count-in,
+  then keeps the beat until Stop;
+  |Transcriber (services/transcriber.py)|
+  :listen(): read the microphone
+  one beat at a time;
+else (Open audio file)
+  |Api (gui/api.py)|
+  :open_file(): file dialog;
+  :audio_file.load(): decode any format
+  (librosa, afconvert or ffmpeg),
+  files under 5 s are refused;
+  :Tempo: detect from the file
+  or use the typed BPM;
+  :Noise floor from the file,
+  trim to the first note;
+  :Metronome (no count-in);
+  |Transcriber (services/transcriber.py)|
+  :transcribe(): feed the file
+  one beat at a time, at the
+  speed of the music;
+endif
+
+|Transcriber (services/transcriber.py)|
+repeat
+  :analyse() the next beat of audio
+  (with 0.5 s of earlier audio as context);
+  |#FBEFE6|Note detection & timing (services)|
+  :note_detection.detect_frequencies():
+  pyin pitch per frame (4096-sample window, E1-C7),
+  loudness, note attacks;
+  :note_detection.track_notes():
+  frames -> finished notes and rests;
+  :TimingService.add():
+  line notes up with the measures,
+  split at bar lines (ties),
+  name the value (whole ... 64th, dotted,
+  eighth triplets), break silences into rests;
+  |Transcriber (services/transcriber.py)|
+  :advance_measures(): start a new measure
+  when the audio reaches its bar line;
+  |Api (gui/api.py)|
+  :Send 'piece' / 'measure' / 'beat'
+  events to the page;
+  |Page (gui/web: score.js + VexFlow)|
+  :Redraw only the lines that changed
+  (layout, beams, ties, triplets);
+  |Transcriber (services/transcriber.py)|
+repeat while (Stop pressed or file finished?) is (no)
+->yes;
+:finish(): report the last note
+and any notes still held back;
+|Page (gui/web: score.js + VexFlow)|
+:'stopped': trim trailing silent measures,
+draw the final bar line;
+stop
+
+|Page (gui/web: score.js + VexFlow)|
+start
+:Save as PDF (whenever not recording):
+jsPDF + svg2pdf turn each
+line of music into a letter page;
+|Api (gui/api.py)|
+:save_pdf(): save dialog,
+write the file;
+stop
+
+@enduml
