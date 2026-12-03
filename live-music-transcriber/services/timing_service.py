@@ -1,6 +1,7 @@
 from services import note_detection as nd
 
-NOTE_NAMES = ['whole', 'half', 'quarter', 'eighth', 'sixteenth']  # each lasts half as long as the one before
+# each lasts half as long as the one before. 32nds and 64ths are for quick notes at slow (or wrongly detected) tempos
+NOTE_NAMES = ['whole', 'half', 'quarter', 'eighth', 'sixteenth', 'thirty-second', 'sixty-fourth']
 
 class TimingService:
 

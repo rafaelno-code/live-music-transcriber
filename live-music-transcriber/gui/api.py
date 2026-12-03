@@ -5,7 +5,7 @@ import re
 import threading
 import time
 import webview
-from services import audio_file, mic_recording as mic, note_detection as nd
+from services import audio_file, mic_recording as mic
 from services.timing_service import TimingService
 from services.metronome import Metronome
 from services.transcriber import Transcriber
@@ -72,8 +72,7 @@ class Api:
         beats = TimingService(120, mic.SAMPLE_RATE, signature).beats if signature else None
         return {'errors': errors, 'beats': beats, 'signature': signature}
 
-    # staff picks the analysis window (note_detection.WINDOWS) for the whole recording
-    def start(self, bpm_text, signature_text, staff='treble'):
+    def start(self, bpm_text, signature_text):
         if self._worker and self._worker.is_alive():
             return {'errors': {'start': "Already playing"}}
         tempo, signature, errors = check_settings(bpm_text, signature_text)
@@ -81,14 +80,13 @@ class Api:
             return {'errors': errors}
         timing = TimingService(tempo, mic.SAMPLE_RATE, signature)
         self._stop.clear()
-        window = nd.WINDOWS.get(staff, nd.DEFAULT_WINDOW)
-        self._worker = threading.Thread(target=self._run, args=(timing, window), daemon=True)
+        self._worker = threading.Thread(target=self._run, args=(timing,), daemon=True)
         self._worker.start()
         return {'errors': {}, 'beats': timing.beats, 'signature': signature}
 
     # asks for an audio file and transcribes it with the time signature from the settings. The tempo is detected from
-    # the file, or taken from the BPM setting when detect_tempo is off. staff: as for start
-    def open_file(self, bpm_text, signature_text, detect_tempo, staff='treble'):
+    # the file, or taken from the BPM setting when detect_tempo is off
+    def open_file(self, bpm_text, signature_text, detect_tempo):
         if self._worker and self._worker.is_alive():
             return {'errors': {'start': "Already busy"}}
         tempo, signature, errors = check_settings(bpm_text, signature_text)
@@ -101,9 +99,8 @@ class Api:
             return {'cancelled': True}
         path = paths if isinstance(paths, str) else paths[0]
         self._stop.clear()
-        window = nd.WINDOWS.get(staff, nd.DEFAULT_WINDOW)
-        self._worker = threading.Thread(target=self._run_file,
-                                        args=(path, None if detect_tempo else tempo, signature, window), daemon=True)
+        self._worker = threading.Thread(target=self._run_file, args=(path, None if detect_tempo else tempo, signature),
+                                        daemon=True)
         self._worker.start()
         return {'errors': {}, 'name': os.path.basename(path)}
 
@@ -126,9 +123,9 @@ class Api:
         except Exception as error:
             return {'error': f"Couldn't save the PDF: {error}"}
 
-    def _run(self, timing, window):
+    def _run(self, timing):
         try:
-            transcriber = Transcriber(timing, self._piece, lambda number: self._send('measure', number=number), window)
+            transcriber = Transcriber(timing, self._piece, lambda number: self._send('measure', number=number))
             with mic.open_stream() as stream:
                 self._send('phase', phase='room')
                 transcriber.read_room()
@@ -149,7 +146,7 @@ class Api:
     # audio file -> notes -> sheet music, in real time: the file goes through the same note detection and measure logic
     # as live audio, a beat at a time at the speed of the music, starting from its first note, with the metronome
     # running. Notes and bar lines reach the page as they're found, just like recording from the microphone
-    def _run_file(self, path, tempo, signature, window):
+    def _run_file(self, path, tempo, signature):
         name = os.path.basename(path)
         try:
             sr = mic.SAMPLE_RATE
@@ -163,9 +160,9 @@ class Api:
                     raise audio_file.AudioFileError(f"Couldn't find a beat in {name}. Untick Detect tempo and set the BPM")
                 self._send('tempo', bpm=tempo)
             timing = TimingService(tempo, sr, signature)
-            transcriber = Transcriber(timing, self._piece, lambda number: self._send('measure', number=number), window)
-            transcriber.noise_floor = audio_file.noise_floor(audio, window)
-            audio = audio_file.from_first_sound(audio, transcriber.noise_floor, sr, window)
+            transcriber = Transcriber(timing, self._piece, lambda number: self._send('measure', number=number))
+            transcriber.noise_floor = audio_file.noise_floor(audio)
+            audio = audio_file.from_first_sound(audio, transcriber.noise_floor, sr)
             self._send('phase', phase='transcribing', name=name)
             shown = [-1]  # last whole percent sent, so the page isn't flooded with updates
 

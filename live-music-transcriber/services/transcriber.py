@@ -4,6 +4,7 @@ import numpy as np
 import time
 
 CONTEXT_SECONDS = 0.5  # audio before each beat that pyin re-reads for context
+SHORTEST_NOTE_SECONDS = 0.06  # a note never has to last longer than this to count, whatever the tempo
 
 # counts `measures` measures in, calling on_beat(beat) on every beat. Returns False if `stop` (a threading.Event)
 # was set before the count-in finished
@@ -23,20 +24,21 @@ def count_in(timing, on_beat, stop, measures=2):
 #     A note cut at the bar line while it's still being held can't be marked tie_next yet (it might stop right on the
 #     bar line), so there only its continuation is marked, with tie_prev, once it's clear the note carried on
 #   on_measure(number) whenever a new measure starts
-# window: the note_detection.Window to listen with
 class Transcriber:
 
-    def __init__(self, timing, on_piece, on_measure, window=nd.DEFAULT_WINDOW):
+    def __init__(self, timing, on_piece, on_measure):
         self.timing = timing
-        self.window = window
         self.on_piece = on_piece
         self.on_measure = on_measure
-        self.min_frames = timing.beat_frames / 8  # minimum length of a note in frames
+        self.snap = timing.beat_frames / 8  # how far off a note value or bar line still counts as on it
+        # minimum length of a note in frames: the same, but capped so a slow (or wrongly detected) tempo only changes
+        # how notes are written, not which notes are found
+        self.min_frames = min(self.snap, SHORTEST_NOTE_SECONDS * mic.SAMPLE_RATE / nd.HOP_LENGTH)
         # shorter silences are the gap between two notes (or window blur between them), not a rest
-        self.min_rest_frames = max(timing.beat_frames / 4, window.lookback)
+        self.min_rest_frames = max(timing.beat_frames / 4, nd.ONSET_LOOKBACK)
         # samples the analysis runs behind the audio, so a note starting on a bar line is already confirmed when the
         # bar line is reached: a full window, a window of blur at the note change, then min_frames of the new note
-        self.lag = 2 * window.frame_length - nd.HOP_LENGTH + int(self.min_frames * nd.HOP_LENGTH)
+        self.lag = 2 * nd.FRAME_LENGTH - nd.HOP_LENGTH + int(self.min_frames * nd.HOP_LENGTH)
         self.state = (None, 0, None, 0, None, False)
         self.shown_measure = None
         self.noise_floor = None
@@ -70,7 +72,7 @@ class Transcriber:
     def transcribe(self, audio, stop, on_progress=lambda fraction: None, started=None):
         sr = mic.SAMPLE_RATE
         chunk = int(self.timing.beat_time * sr)
-        audio = np.concatenate([audio, np.zeros(self.window.frame_length, dtype=np.float32)])  # so the last frames get analysed
+        audio = np.concatenate([audio, np.zeros(nd.FRAME_LENGTH, dtype=np.float32)])  # so the last frames get analysed
         buffer = np.empty(0, dtype=np.float32)
         self.context = np.empty(0, dtype=np.float32)
         start = 0
@@ -86,12 +88,12 @@ class Transcriber:
     # finds the notes in the next beat of audio and lines them up with the measures. Returns the tail of `buffer` that
     # couldn't be analysed yet, to go in front of the next beat
     def analyse(self, buffer):
-        if len(buffer) < self.window.frame_length:
+        if len(buffer) < nd.FRAME_LENGTH:
             return buffer
         audio = np.concatenate([self.context, buffer])
         skip = len(self.context) // nd.HOP_LENGTH  # frames already analysed last time
-        n_frames = 1 + (len(audio) - self.window.frame_length) // nd.HOP_LENGTH
-        f0, onsets = nd.detect_frequencies(audio, mic.SAMPLE_RATE, self.noise_floor, self.window)
+        n_frames = 1 + (len(audio) - nd.FRAME_LENGTH) // nd.HOP_LENGTH
+        f0, onsets = nd.detect_frequencies(audio, mic.SAMPLE_RATE, self.noise_floor)
         finished, self.state = nd.track_notes(f0[skip:], onsets[skip:], self.state, self.min_frames, self.min_rest_frames)
         self.show(finished)
         self.advance_measures()
@@ -103,14 +105,14 @@ class Transcriber:
     def finish(self):
         current, frames, _, candidate_frames, _, _ = self.state
         self.show([(nd.note_name(current), frames + candidate_frames)])
-        self.emit(self.timing.flush(self.min_frames, self.min_rest_frames))
+        self.emit(self.timing.flush(self.snap, self.min_rest_frames))
 
     # lines finished notes up with the measures and reports them. The first finished note is always the one that was
     # being held, so if that was cut at a bar line it's tied to the piece already reported
     def show(self, finished):
         for note, length in finished:
             tie_prev, self.held_tied = self.held_tied, False
-            self.emit(self.timing.add(note, length, self.min_frames, self.min_rest_frames, tie_prev))
+            self.emit(self.timing.add(note, length, self.snap, self.min_rest_frames, tie_prev))
 
     # reports placed pieces, announcing a new measure whenever the measure number changes
     def emit(self, pieces):
@@ -125,7 +127,7 @@ class Transcriber:
     # A note held (or a rest still going) over the bar line is reported up to the bar line right away; the rest of it
     # is reported in the new measure once it ends
     def advance_measures(self):
-        timing, snap = self.timing, self.min_frames
+        timing, snap = self.timing, self.snap
         current, frames, candidate, candidate_frames, split_at, tongued = self.state
         started = current is not None
         # within `snap` of the bar line counts as there
@@ -137,9 +139,12 @@ class Transcriber:
                 frames -= part
                 if split_at is not None:  # keep a possible re-attack pointing at the same frame
                     split_at = split_at - part if split_at > part else None
-            # a triplet can't run over a bar line, so notes still held back go out as ordinary notes
+            # a triplet can't run over a bar line, so notes still held back go out as ordinary notes. One that runs over
+            # the bar line already starts the next measure, so the measure is only closed here if that didn't happen
+            measure = timing.measure
             self.emit(timing.flush(snap, self.min_rest_frames))
-            timing.close_measure()
+            if timing.measure == measure:
+                timing.close_measure()
             self.shown_measure = timing.measure
             self.on_measure(timing.measure)
         self.state = (current, frames, candidate, candidate_frames, split_at, tongued)

@@ -31,8 +31,9 @@ const REST_KEYS = { treble: 'b/4', bass: 'd/3' };        // the middle line of e
 const WHOLE_REST_KEYS = { treble: 'd/5', bass: 'f/3' };  // a whole rest hangs from the line above the middle
 const LOWEST_TREBLE_OCTAVE = 4;                     // on a grand staff, notes below C4 go on the bass staff
 
-const DURATIONS = { Whole: 'w', Half: 'h', Quarter: 'q', Eighth: '8', Sixteenth: '16' };
-const BEAMABLE = new Set(['Dotted Eighth', 'Eighth', 'Dotted Sixteenth', 'Sixteenth']);
+const DURATIONS = { Whole: 'w', Half: 'h', Quarter: 'q', Eighth: '8', Sixteenth: '16', 'Thirty-Second': '32', 'Sixty-Fourth': '64' };
+const BEAMABLE = new Set(['Dotted Eighth', 'Eighth', 'Dotted Sixteenth', 'Sixteenth', 'Dotted Thirty-Second',
+  'Thirty-Second', 'Dotted Sixty-Fourth', 'Sixty-Fourth']);
 
 const $ = (id) => document.getElementById(id);
 const paper = $('paper');
@@ -231,7 +232,7 @@ function drawSystem(index) {
       });
       if (k === 0) connect(context, staves, 'BRACE', 'SINGLE_LEFT');
       connect(context, staves, last ? 'BOLD_DOUBLE_RIGHT' : 'SINGLE_RIGHT');
-      drawn.push(drawMeasure(context, staves, clefs, items));
+      drawn.push(drawMeasure(context, staves, clefs, items, !finished && number === measures.length - 1));
       x += width;
     });
     drawTies(context, first, drawn);
@@ -267,9 +268,9 @@ function connect(context, staves, ...types) {
 // builds one measure's voices on its staff, or on both staves of a grand staff, and the VexFlow note of each item.
 // On a grand staff each staff gets its own voice: a note drawn on the other staff leaves an invisible gap
 // (a GhostNote) of the same length, so both staves keep time together. A staff with nothing on it in a measure
-// gets a whole-measure rest. A measure that isn't over yet is filled out with an invisible gap for the time still to
-// come, so its notes sit where they'll stay instead of being spread across the whole measure
-function prepareMeasure(staves, clefs, items) {
+// gets a whole-measure rest. The measure being played (live) is filled out with an invisible gap for the time still
+// to come, so its notes sit where they'll stay instead of being spread across the whole measure
+function prepareMeasure(staves, clefs, items, live = false) {
   const drawn = [];
   const parts = staves.map((stave, s) => {
     const onStaff = (item) => (staves.length > 1 && item.lower ? 1 : 0) === s;
@@ -287,7 +288,7 @@ function prepareMeasure(staves, clefs, items) {
       .setMode(VF.Voice.Mode.SOFT)  // measures aren't always exactly full: short slop is dropped
       .addTickables(tickables);
     const missing = voice.getTotalTicks().clone().subtract(voice.getTicksUsed()).value();
-    if (missing > 0) {
+    if (live && missing > 0) {
       const rest = new VF.GhostNote({ duration: '16' });
       rest.setIntrinsicTicks(missing);
       voice.addTickable(rest);
@@ -301,9 +302,9 @@ function prepareMeasure(staves, clefs, items) {
 }
 
 // draws one measure and returns the VexFlow note of each item
-function drawMeasure(context, staves, clefs, items) {
+function drawMeasure(context, staves, clefs, items, live) {
   if (!items.length) return [];
-  const { parts, voices, drawn } = prepareMeasure(staves, clefs, items);
+  const { parts, voices, drawn } = prepareMeasure(staves, clefs, items, live);
   const formatter = new VF.Formatter();
   voices.forEach((voice) => formatter.joinVoices([voice]));
   formatter.format(voices, staves[0].getNoteEndX() - staves[0].getNoteStartX() - BARLINE_GAP);
@@ -385,7 +386,7 @@ function measureRest(clef) {
   return new VF.StaveNote({ clef, keys: [WHOLE_REST_KEYS[clef]], duration: 'wr', align_center: true });
 }
 
-// connects the stems of eighths and sixteenths (dotted or not) played back to back on the same staff. Anything else
+// connects the stems of eighths and shorter notes (dotted or not) played back to back on the same staff. Anything else
 // (a rest, a note longer than a dotted eighth, a triplet, a note on the other staff) ends the run, and the next
 // beamable note starts a new one. Triplets get a beam of their own, and a run of one note keeps its flag
 function beamRuns(items, notes, onStaff) {
@@ -432,7 +433,8 @@ function showMeasure(number) {
   while (measures.length < number) measures.push([]);
   const changed = relayOut();
   const index = lineOf(number - 1);
-  redraw(new Set([...changed, index]));
+  // the measure before is no longer being played, so it's spread across its full width (see prepareMeasure)
+  redraw(new Set([...changed, index, lineOf(Math.max(0, number - 2))]));
   if (systems[index]) systems[index].el.scrollIntoView({ block: 'nearest' });
 }
 
@@ -561,7 +563,7 @@ async function openFile() {
   setRunning(true);
   showErrors();
   setStatus('Choose an audio file…');
-  const result = await api().open_file($('bpm').value, $('signature').value, $('detect').checked, staff);
+  const result = await api().open_file($('bpm').value, $('signature').value, $('detect').checked);
   if (result.cancelled || !showErrors(result.errors)) {
     setRunning(false);
     setStatus('Ready');
@@ -578,7 +580,7 @@ async function start() {
   lastLower = false;
   redrawAll();
   setStatus('Starting…');
-  const result = await api().start($('bpm').value, $('signature').value, staff);
+  const result = await api().start($('bpm').value, $('signature').value);
   if (!showErrors(result.errors)) {
     setRunning(false);
     setStatus('Ready');
