@@ -1,0 +1,126 @@
+:root {
+  --desk: #d9d6cf;
+  --panel: #f4f2ee;
+  --ink: #1d1d1f;
+  --muted: #6e6b66;
+  --line: #c9c5bd;
+  --accent: #2f6fdf;
+  --error: #c62828;
+  --downbeat: #d9480f;
+  --sidebar: 280px;
+}
+
+* { box-sizing: border-box; }
+
+/* landscape: settings on the left, the score on the right; only the score scrolls */
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: var(--sidebar) 1fr;
+  background: var(--desk);
+  color: var(--ink);
+  font: 14px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+#controls {
+  padding: 24px 20px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow-y: auto;
+}
+
+h1 { margin: 0; font-size: 17px; font-weight: 600; }
+h2 { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+p { margin: 0; }
+
+.field {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+  color: var(--muted);
+}
+
+input, select {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+}
+input.invalid { border-color: var(--error); }
+input:disabled { color: var(--muted); background: #eee; }
+
+.buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+button {
+  padding: 9px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+#start:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* the right side: the metronome across the top, the score scrolling underneath */
+#score { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+
+#metronome {
+  flex: none;
+  height: 96px;
+  padding: 0 24px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+#beat-label { font-size: 15px; font-weight: 600; color: var(--muted); }
+#beats { display: flex; gap: 12px; }
+#beats span {
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: #fff;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--muted);
+  transition: background 50ms, color 50ms, transform 50ms;
+}
+#beats span.on { background: var(--accent); border-color: var(--accent); color: #fff; transform: scale(1.08); }
+#beats span.on:first-child { background: var(--downbeat); border-color: var(--downbeat); }  /* beat 1 stands out */
+
+#status { color: var(--muted); line-height: 1.4; }
+#error { color: var(--error); line-height: 1.4; }
+#error:empty { display: none; }
+
+/* the 1 second "stay silent" bar while the room is being read */
+#silence { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+#silence div { height: 100%; width: 0; background: var(--accent); }
+#silence.running div { animation: fill 1s linear forwards; }
+@keyframes fill { to { width: 100%; } }
+
+/* letter-sized pages at 96 px per inch; score.js zooms #paper so a whole page fits the right side */
+#desk { flex: 1; overflow: auto; }
+#paper { padding: 16px 0; }
+.page {
+  position: relative;
+  width: 816px;
+  height: 1056px;
+  margin: 0 auto 16px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.system { position: absolute; left: 0; width: 816px; }
+.system svg { overflow: visible; }
